@@ -16,6 +16,7 @@
       --accent: #f7a8c4;
       --accent-hover: #ffb8d1;
       --code-bg: #10121a;
+      --online: #57e389;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -122,6 +123,40 @@
       margin-top: 8px;
       font-size: 12px;
       color: var(--muted);
+    }
+
+    .stats-bar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+      padding: 6px 13px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      font-size: 12px;
+      color: #cfd4e6;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .stat-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--online);
+      display: inline-block;
+    }
+
+    .stat-sep {
+      color: #4b5068;
     }
 
     .links {
@@ -232,8 +267,8 @@
   <main>
     <div class="topbar">
       <div class="lang-switch" role="group" aria-label="Language">
-        <button id="btn-en" type="button" onclick="setLang('en')">EN</button>
-        <button id="btn-az" type="button" onclick="setLang('az')">AZ</button>
+        <button id="btn-en" type="button">EN</button>
+        <button id="btn-az" type="button">AZ</button>
       </div>
     </div>
 
@@ -246,6 +281,7 @@
 
       <div class="download-wrap">
         <a
+          id="download-btn"
           class="btn-download"
           href="https://github.com/veliyev444/ShiroBar/releases/latest/download/ShiroBar-v1.0.0.dmg"
           data-i18n="downloadBtn"
@@ -253,6 +289,25 @@
           Download ShiroBar v1.0.0 (.dmg)
         </a>
         <div class="meta" data-i18n="meta">macOS 13+ · Universal (Intel &amp; Apple Silicon M1/M2) · 1.3 MB · Free &amp; Open Source</div>
+
+        <div class="stats-bar" aria-live="polite">
+          <span class="stat-item">
+            <span class="stat-dot" aria-hidden="true"></span>
+            <strong id="stat-online">1</strong>
+            <span data-i18n="onlineLabel">online</span>
+          </span>
+          <span class="stat-sep">·</span>
+          <span class="stat-item">
+            <strong id="stat-visits">—</strong>
+            <span data-i18n="visitsLabel">visitors</span>
+          </span>
+          <span class="stat-sep">·</span>
+          <span class="stat-item">
+            <strong id="stat-downloads">—</strong>
+            <span data-i18n="downloadsLabel">downloads</span>
+          </span>
+        </div>
+
         <div class="links">
           <a href="https://github.com/veliyev444/ShiroBar" target="_blank" rel="noopener">GitHub (veliyev444/ShiroBar)</a>
           <a href="https://github.com/veliyev444/ShiroBar/releases" target="_blank" rel="noopener" data-i18n="releases">Releases</a>
@@ -278,7 +333,7 @@
         </p>
         <div class="cmd-row">
           <code id="gatekeeper-cmd">xattr -cr /Applications/ShiroBar.app</code>
-          <button class="copy-btn" type="button" onclick="copyCmd()" id="copy-btn" data-i18n="copy">Copy</button>
+          <button class="copy-btn" type="button" id="copy-btn" data-i18n="copy">Copy</button>
         </div>
         <div class="sha">SHA-256: 3ef428e3dbfd85919e87a2dc9fc40266d1870ac367043082dc7233ab6d5b9c19</div>
       </div>
@@ -290,12 +345,32 @@
     </footer>
   </main>
 
-  <script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+    import {
+      getFirestore,
+      doc,
+      collection,
+      query,
+      where,
+      limit,
+      setDoc,
+      deleteDoc,
+      onSnapshot,
+      runTransaction,
+      serverTimestamp,
+      Timestamp
+    } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
+
+    // Language switch (EN / AZ)
     const dict = {
       en: {
         subtitle: "Open-source chibi anime companion living on your MacBook Pro Touch Bar.",
         downloadBtn: "Download ShiroBar v1.0.0 (.dmg)",
         meta: "macOS 13+ · Universal (Intel & Apple Silicon M1/M2) · 1.3 MB · Free & Open Source",
+        onlineLabel: "online",
+        visitsLabel: "visitors",
+        downloadsLabel: "downloads",
         releases: "Releases",
         featuresTitle: "What she does",
         f1: "Walks, naps, lounges on a sofa, and plays a mini handheld console right on your Touch Bar.",
@@ -312,6 +387,9 @@
         subtitle: "MacBook Pro Touch Bar-ında yaşayan açıq mənbəli chibi anime dost.",
         downloadBtn: "ShiroBar v1.0.0 Yüklə (.dmg)",
         meta: "macOS 13+ · Universal (Intel və Apple Silicon M1/M2) · 1.3 MB · Pulsuz & Open Source",
+        onlineLabel: "onlayn",
+        visitsLabel: "ziyarətçi",
+        downloadsLabel: "yükləmə",
         releases: "Buraxılışlar",
         featuresTitle: "Nələr edir?",
         f1: "Touch Bar-da gəzir, yatır, divanda uzanır və kiçik konsol ilə oyun oynayır.",
@@ -327,7 +405,6 @@
     };
 
     let currentLang = "en";
-
     function setLang(lang) {
       currentLang = dict[lang] ? lang : "en";
       document.documentElement.lang = currentLang;
@@ -341,17 +418,148 @@
       });
     }
 
-    function copyCmd() {
+    document.getElementById("btn-en").addEventListener("click", () => setLang("en"));
+    document.getElementById("btn-az").addEventListener("click", () => setLang("az"));
+    document.getElementById("copy-btn").addEventListener("click", () => {
       const cmd = document.getElementById("gatekeeper-cmd").textContent;
       navigator.clipboard.writeText(cmd).then(() => {
         const btn = document.getElementById("copy-btn");
         btn.textContent = dict[currentLang].copied;
         setTimeout(() => { btn.textContent = dict[currentLang].copy; }, 1400);
       });
-    }
+    });
 
     const browserLang = (navigator.language || "en").toLowerCase();
     setLang(browserLang.startsWith("az") ? "az" : "en");
+
+    // Live Stats: Firebase Firestore + GitHub Releases API
+    const onlineEl = document.getElementById("stat-online");
+    const visitsEl = document.getElementById("stat-visits");
+    const downloadsEl = document.getElementById("stat-downloads");
+
+    let firestoreDownloads = 0;
+    let githubDownloads = 0;
+
+    function fmt(n) {
+      return Number(n || 0).toLocaleString();
+    }
+
+    function refreshDownloadsUI() {
+      const total = Math.max(firestoreDownloads, githubDownloads);
+      downloadsEl.textContent = fmt(total);
+    }
+
+    // 1. Fetch real GitHub Releases download count
+    fetch("https://api.github.com/repos/veliyev444/ShiroBar/releases")
+      .then((res) => (res.ok ? res.json() : []))
+      .then((releases) => {
+        if (!Array.isArray(releases)) return;
+        let sum = 0;
+        for (const rel of releases) {
+          for (const asset of (rel.assets || [])) {
+            sum += Number(asset.download_count || 0);
+          }
+        }
+        githubDownloads = sum;
+        refreshDownloadsUI();
+      })
+      .catch(() => {});
+
+    // 2. Firebase Firestore live counters + online presence
+    try {
+      const firebaseConfig = {
+        apiKey: "AIzaSyDYOd4Hp2Dk1sOf5nRjV5OQoOvhadNjlCQ",
+        authDomain: "shirobar-app.firebaseapp.com",
+        projectId: "shirobar-app",
+        storageBucket: "shirobar-app.firebasestorage.app",
+        messagingSenderId: "467128023407",
+        appId: "1:467128023407:web:3bfc53eddf17ef08be109a"
+      };
+
+      const app = initializeApp(firebaseConfig);
+      const db = getFirestore(app);
+      const statsRef = doc(db, "site_stats", "shirobar");
+
+      async function incrementCounter(field) {
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(statsRef);
+          if (!snap.exists()) {
+            tx.set(statsRef, {
+              visits: field === "visits" ? 1 : 0,
+              downloads: field === "downloads" ? 1 : 0
+            });
+          } else {
+            const data = snap.data();
+            const curVisits = Number.isInteger(data.visits) ? data.visits : 0;
+            const curDownloads = Number.isInteger(data.downloads) ? data.downloads : 0;
+            tx.update(statsRef, {
+              visits: field === "visits" ? curVisits + 1 : curVisits,
+              downloads: field === "downloads" ? curDownloads + 1 : curDownloads
+            });
+          }
+        });
+      }
+
+      // Live listener for visits + downloads
+      onSnapshot(statsRef, (snap) => {
+        if (snap.exists()) {
+          const d = snap.data();
+          visitsEl.textContent = fmt(d.visits || 0);
+          firestoreDownloads = Number(d.downloads || 0);
+          refreshDownloadsUI();
+        } else {
+          visitsEl.textContent = "1";
+          refreshDownloadsUI();
+        }
+      });
+
+      // Count 1 visit per browser session
+      const visitKey = "shirobar_visited_v1";
+      if (!sessionStorage.getItem(visitKey)) {
+        sessionStorage.setItem(visitKey, "1");
+        incrementCounter("visits").catch(() => {});
+      }
+
+      // Track download clicks (deduped slightly per session to prevent accidental double-clicks)
+      let downloadTracked = false;
+      document.getElementById("download-btn").addEventListener("click", () => {
+        if (downloadTracked) return;
+        downloadTracked = true;
+        incrementCounter("downloads").catch(() => {});
+      });
+
+      // Live Online Presence (heartbeat every 25s, clean delete on pagehide)
+      const sessionId = (crypto.randomUUID ? crypto.randomUUID() : ("s" + Math.random().toString(36).slice(2) + Date.now().toString(36)))
+        .replace(/[^a-zA-Z0-9_-]/g, "")
+        .slice(0, 36);
+      const presenceRef = doc(db, "presence", sessionId);
+
+      function sendHeartbeat() {
+        setDoc(presenceRef, { lastSeen: serverTimestamp() }).catch(() => {});
+      }
+      sendHeartbeat();
+      const hbInterval = setInterval(sendHeartbeat, 25000);
+
+      let unsubPresence = null;
+      function watchOnline() {
+        if (unsubPresence) unsubPresence();
+        const cutoff = Timestamp.fromMillis(Date.now() - 60000);
+        const q = query(collection(db, "presence"), where("lastSeen", ">", cutoff), limit(200));
+        unsubPresence = onSnapshot(q, (snap) => {
+          onlineEl.textContent = fmt(Math.max(1, snap.size));
+        });
+      }
+      watchOnline();
+      const watchInterval = setInterval(watchOnline, 30000);
+
+      window.addEventListener("pagehide", () => {
+        clearInterval(hbInterval);
+        clearInterval(watchInterval);
+        deleteDoc(presenceRef).catch(() => {});
+      });
+    } catch (_) {
+      refreshDownloadsUI();
+    }
   </script>
 </body>
 </html>
