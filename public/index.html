@@ -513,50 +513,143 @@
         }
       });
 
-      // Count 1 visit per browser session
-      const visitKey = "shirobar_visited_v1";
-      if (!sessionStorage.getItem(visitKey)) {
-        sessionStorage.setItem(visitKey, "1");
+      // Safe localStorage helpers (private mode can throw)
+      function lsGet(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
+      function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+      function ssGet(k) { try { return sessionStorage.getItem(k); } catch (_) { return null; } }
+      function ssSet(k, v) { try { sessionStorage.setItem(k, v); } catch (_) {} }
+
+      // Count each browser/device only ONCE as a unique visitor (refresh / new tab won't re-count)
+      const visitorKey = "shirobar_unique_visitor_v2";
+      if (!lsGet(visitorKey)) {
+        lsSet(visitorKey, String(Date.now()));
         incrementCounter("visits").catch(() => {});
       }
 
-      // Track download clicks (deduped slightly per session to prevent accidental double-clicks)
-      let downloadTracked = false;
+      // Count download clicks once per browser/device
+      const downloadKey = "shirobar_downloaded_v2";
       document.getElementById("download-btn").addEventListener("click", () => {
-        if (downloadTracked) return;
-        downloadTracked = true;
+        if (lsGet(downloadKey)) return;
+        lsSet(downloadKey, String(Date.now()));
         incrementCounter("downloads").catch(() => {});
       });
 
-      // Live Online Presence (heartbeat every 25s, clean delete on pagehide)
-      const sessionId = (crypto.randomUUID ? crypto.randomUUID() : ("s" + Math.random().toString(36).slice(2) + Date.now().toString(36)))
-        .replace(/[^a-zA-Z0-9_-]/g, "")
-        .slice(0, 36);
+      // ===== Live Online Presence =====
+      // - Stable client ID per browser (localStorage) -> refreshing or opening multiple tabs reuses the SAME doc (1 person = 1 online).
+      // - Heartbeat every 15s while visible; online window is 40s (recomputed every 3s locally).
+      // - Uses fetch(..., { method: 'DELETE', keepalive: true }) on pagehide so closing the tab removes presence immediately.
+      // - Old orphaned sessions (> 3 min) are automatically garbage-collected.
+      const HEARTBEAT_MS = 15000;
+      const ONLINE_WINDOW_MS = 40000;
+      const STALE_GC_MS = 3 * 60 * 1000;
+
+      let sessionId = lsGet("shirobar_client_id_v2") || ssGet("shirobar_tab_session_v2");
+      if (!sessionId || !/^[a-zA-Z0-9_-]{16,40}$/.test(sessionId)) {
+        sessionId = (crypto.randomUUID ? crypto.randomUUID() : ("s" + Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2)))
+          .replace(/[^a-zA-Z0-9_-]/g, "")
+          .slice(0, 36);
+      }
+      lsSet("shirobar_client_id_v2", sessionId);
+      ssSet("shirobar_tab_session_v2", sessionId);
       const presenceRef = doc(db, "presence", sessionId);
+      const presenceRestUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/presence/${encodeURIComponent(sessionId)}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+
+      // Server/client clock skew estimate (so the 40s window uses server time accurately)
+      let clockSkewMs = 0;
+      let lastHeartbeatLocalMs = 0;
+      let hbInterval = null;
+      let confirmTimer = null;
 
       function sendHeartbeat() {
+        lastHeartbeatLocalMs = Date.now();
         setDoc(presenceRef, { lastSeen: serverTimestamp() }).catch(() => {});
       }
-      sendHeartbeat();
-      const hbInterval = setInterval(sendHeartbeat, 25000);
 
-      let unsubPresence = null;
-      function watchOnline() {
-        if (unsubPresence) unsubPresence();
-        const cutoff = Timestamp.fromMillis(Date.now() - 60000);
-        const q = query(collection(db, "presence"), where("lastSeen", ">", cutoff), limit(200));
-        unsubPresence = onSnapshot(q, (snap) => {
-          onlineEl.textContent = fmt(Math.max(1, snap.size));
-        });
+      function startHeartbeat() {
+        if (hbInterval) return;
+        sendHeartbeat();
+        // Follow-up heartbeat after 2.5s handles any late pagehide DELETE from an immediate refresh
+        confirmTimer = setTimeout(() => {
+          if (document.visibilityState === "visible") sendHeartbeat();
+        }, 2500);
+        hbInterval = setInterval(sendHeartbeat, HEARTBEAT_MS);
       }
-      watchOnline();
-      const watchInterval = setInterval(watchOnline, 30000);
 
-      window.addEventListener("pagehide", () => {
-        clearInterval(hbInterval);
-        clearInterval(watchInterval);
-        deleteDoc(presenceRef).catch(() => {});
+      function stopHeartbeat(removeDoc, useKeepalive) {
+        if (confirmTimer) {
+          clearTimeout(confirmTimer);
+          confirmTimer = null;
+        }
+        if (hbInterval) {
+          clearInterval(hbInterval);
+          hbInterval = null;
+        }
+        if (removeDoc) {
+          if (useKeepalive && typeof fetch === "function") {
+            fetch(presenceRestUrl, { method: "DELETE", keepalive: true }).catch(() => {});
+          } else {
+            deleteDoc(presenceRef).catch(() => {});
+          }
+        }
+      }
+
+      let presenceDocs = [];
+      const gcDone = new Set();
+
+      function recomputeOnline() {
+        const serverNow = Date.now() + clockSkewMs;
+        let count = 0;
+        for (const p of presenceDocs) {
+          if (p.id === sessionId) continue;
+          if (p.ms && serverNow - p.ms <= ONLINE_WINDOW_MS) count++;
+        }
+        // +1 = you (only while this tab is visible & heartbeating)
+        const selfOnline = document.visibilityState === "visible" ? 1 : 0;
+        onlineEl.textContent = fmt(count + selfOnline);
+      }
+
+      const recentCutoff = Timestamp.fromMillis(Date.now() - 10 * 60 * 1000);
+      const presenceQuery = query(collection(db, "presence"), where("lastSeen", ">", recentCutoff), limit(300));
+      onSnapshot(presenceQuery, (snap) => {
+        presenceDocs = [];
+        snap.forEach((d) => {
+          const ts = d.data().lastSeen;
+          const ms = ts && typeof ts.toMillis === "function" ? ts.toMillis() : 0;
+          presenceDocs.push({ id: d.id, ms });
+          if (d.id === sessionId && ms && !d.metadata.hasPendingWrites && lastHeartbeatLocalMs) {
+            clockSkewMs = ms - lastHeartbeatLocalMs;
+          }
+        });
+        recomputeOnline();
       });
+      setInterval(recomputeOnline, 3000);
+
+      // Garbage-collect very old orphaned sessions (docs that never got cleaned up)
+      const gcQuery = query(collection(db, "presence"), where("lastSeen", "<", Timestamp.fromMillis(Date.now() - STALE_GC_MS)), limit(20));
+      onSnapshot(gcQuery, (snap) => {
+        snap.forEach((d) => {
+          if (d.id !== sessionId && !gcDone.has(d.id)) {
+            gcDone.add(d.id);
+            deleteDoc(d.ref).catch(() => {});
+          }
+        });
+      });
+
+      // Only count visible tabs as "online"
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          startHeartbeat();
+        } else {
+          stopHeartbeat(true, false);
+        }
+        recomputeOnline();
+      });
+
+      if (document.visibilityState === "visible") {
+        startHeartbeat();
+      }
+
+      window.addEventListener("pagehide", () => stopHeartbeat(true, true));
     } catch (_) {
       refreshDownloadsUI();
     }
