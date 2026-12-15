@@ -1,0 +1,7 @@
+.DS_Store
+.build/
+build/
+.firebase/
+firebase-debug*.log
+public/downloads/*.dmg
+public/downloads/*.zip
