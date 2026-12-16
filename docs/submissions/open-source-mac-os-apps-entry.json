@@ -1,7 +1,7 @@
 {
   "categories": [
-    "utilities",
-    "utilities/menu-bar"
+    "touch-bar",
+    "menubar"
   ],
   "icon_url": "https://shirobar-app.web.app/logo.png",
   "languages": [
